@@ -1,0 +1,11 @@
+.vs
+*.suo
+build/
+bin/
+release/
+debug/
+obj/
+*.user
+*.cache
+*.log
+*.pdb
