@@ -1,7 +1,12 @@
-# ScciFmEngine
+# SCCIBridgeEngine
 
-**SCCI (`scci.dll`) 経由で実機FM音源ハードウェアを操作するための
-Windows DLLライブラリ。**
+**旧SCCI (`scci.dll`) を64bitアプリケーションから使用するための
+ブリッジインターフェース。**
+
+SCCI (`scci.dll`) 経由で実機FM音源ハードウェアを操作するための
+Windows DLLライブラリ `ScciFmEngine.dll` を中核に、`scci.dll`(32bit
+専用)を64bitプロセスから利用可能にする32bitブリッジ
+(`scci_bridge32.exe`)を提供します。
 
 YMEngine (https://github.com/madscient/YMEngine, commit
 `7b4b2f1cae3426b28cf0e5b3051f4a124eb9794e`) の DLL公開API
@@ -53,9 +58,10 @@ YMEngine (https://github.com/madscient/YMEngine, commit
 ## ファイル構成
 
 ```
-ScciFmEngine/
+SCCIBridgeEngine/
 ├── .gitmodules                     nlohmann/json サブモジュール定義(サンプル用)
 ├── CMakeLists.txt
+├── generate_sln.bat                Visual Studio用.sln生成バッチ(方式A用)
 ├── include/                        公開ヘッダ
 │   ├── ScciFmEngine.h              利用側がインクルードするメインヘッダ
 │   ├── ScciBridgeProtocol.h        IPCプロトコル定義(内部実装用)
@@ -90,10 +96,28 @@ git submodule add https://github.com/nlohmann/json extern/nlohmann_json
 git submodule update --init --recursive
 ```
 
-## ビルド方法 (Visual Studio 2022)
+## ビルド方法
 
 `scci.dll`(32bit)を扱うブリッジと、DLL本体(64bit)は別アーキテクチャ
-のため、2回の構成に分けてビルドします。
+のため、ビルドには2つの方式があります。お好みで選んでください。
+
+### 方式A: Visual Studio IDEで完結させる(推奨)
+
+リポジトリ直下の `generate_sln.bat` をダブルクリックして実行すると、
+`build64\ScciFmEngine.sln` が生成されます。これを Visual Studio で
+開いて「ソリューションのビルド」(`ALL_BUILD`)を実行するだけで、
+64bit本体(`ScciFmEngine.dll` / `sample_app.exe`)に加えて、32bit
+ブリッジ(`scci_bridge32.exe`)も自動的にサブビルドされ、
+`bin\<Config>\` にまとめて配置されます。
+
+32bitブリッジの自動サブビルドは内部で`cmake`を再帰的に呼び出して
+行われますが、`scci_bridge32.cpp`等のソースに変更が無い限りスキップ
+されるため、毎回のビルドが大きく遅くなることはありません。
+
+この自動サブビルドが不要な場合は、CMake構成時に
+`-DSCCIFM_AUTO_BUILD_BRIDGE32=OFF` を指定すれば無効化できます。
+
+### 方式B: コマンドラインで2段階に分けてビルドする
 
 ```bash
 # ---- 64bit: ScciFmEngine.dll + sample_app.exe ----
@@ -114,6 +138,10 @@ build64/lib/Release/ScciFmEngine.lib
 build32/bin/Release/scci_bridge32.exe
 ```
 
+方式Aと方式Bは内部的に同じcmakeコマンドを使っており、どちらが「正」
+というわけではありません。選んだ方式の成果物だけを使えば良く、
+両方を同時に行う必要はありません。
+
 ## 配置方法 (重要)
 
 `ScciFmEngine.dll` を使うアプリケーション(`.exe`)は、実行時に
@@ -125,15 +153,19 @@ build32/bin/Release/scci_bridge32.exe
 ```
 dist/
 ├── (あなたのアプリケーション.exe)
-├── ScciFmEngine.dll          (build64/bin/Release/ からコピー)
-├── scci_bridge32.exe         (build32/bin/Release/ からコピー)
+├── ScciFmEngine.dll          (bin/Release/ からコピー)
+├── scci_bridge32.exe         (bin/Release/ からコピー。方式Bの場合は build32/bin/Release/ から)
 ├── scci.dll                  (scciconfig.exe で設定済みのもの)
 ├── scci.ini                  (同上)
 └── (アプリケーションが必要とするその他のファイル)
 ```
 
+方式Aを使った場合、`ScciFmEngine.dll` と `scci_bridge32.exe` は
+どちらも `build64\bin\Release\` に揃っているため、このフォルダの
+中身をそのまま配布フォルダにコピーするだけで構いません。
+
 `sample_app.exe` をお試しになる場合は、上記に加えて
-`patches/` フォルダ(`build64/bin/Release/patches/`からコピー)も
+`patches/` フォルダ(`bin/Release/patches/`からコピー)も
 同じフォルダに配置してください。
 
 ## ご自身のアプリケーションから使う方法
@@ -165,21 +197,6 @@ FmEngine_Destroy(eng);
 `Wasapi_*` 関数群もリンク可能ですが、SCCI実機経路では実体を持たない
 ダミー実装です(本家main.cpp等の移植を容易にするための互換シム)。
 新規にコードを書く場合は呼び出す必要はありません。
-
-## なぜ examples/main.cpp が1行の変更で動くのか
-
-`ScciFmEngine.h` はYMEngine本家の `FmEngineApi.h` と同一の関数名・
-構造体・enumを持っています。`main.cpp`側の変更は
-
-```
-- #include "FmEngineApi.h"
-+ #include "ScciFmEngine.h"
-```
-
-の1行のみで、それ以外のロジック(`FmEngine_AddChip`等の呼び出し)は
-完全に無改造です。リンク先を本家の`FmEngineApi.lib`から
-`ScciFmEngine.lib`に差し替えるだけで、実機ハードウェア出力に
-切り替わります。
 
 ## 共有メモリプロトコルの設計上の注意点 (内部実装)
 
@@ -247,27 +264,3 @@ OPNA/OPNB/OPNBBのみ。OPN/OPN2/OPMは単一ポートのため`port`は無視)�
   (孤立プロセス化を防ぐ保険)。全クライアント切断時の即時自動終了は
   未実装です。必要であればタスクマネージャー等で手動終了するか、
   `src/scci_bridge32.cpp` の `kIdleShutdownMs` を調整してください。
-
-## 検証状況
-
-このチャット環境（Linuxコンテナ）には実機Windows/Visual Studioが
-無いため、MinGW-w64クロスコンパイラ(`x86_64-w64-mingw32-g++` /
-`i686-w64-mingw32-g++`)と実際の `Windows.h` を用いて以下を確認済みです。
-
-- `ScciBridgeProtocol.h` の `static_assert` が32bit/64bit両方の
-  ビルドで通ること
-- `src/ScciFmEngine.cpp` が実際にDLL(PE32+共有ライブラリ)として
-  ビルドでき、`.lib`(インポートライブラリ)も生成されること
-- DLLのエクスポートテーブルに `FmEngine_*`(13個)・`Wasapi_*`(10個)、
-  計23個のシンボルが正しい名前で登録されていること
-- `examples/main.cpp`(本家からの差分1行のみ)が、生成された
-  `ScciFmEngine.lib` に対して実際にリンクでき、64bit実行ファイルが
-  生成されること
-- `src/scci_bridge32.cpp` が32bit実行ファイル(PE32)としてビルド
-  できること
-
-未検証の部分: 実際のWindows実機上での動作(共有メモリ越しの
-プロセス間通信、`scci.dll`との実通信、実機ハードウェアでの発音)、
-およびMSVCでのビルド(本検証はMinGWのみ)は確認できていません。
-特にDLLエクスポート周りはMSVCとMinGWで`__declspec`の扱いに大きな
-差はないはずですが、実際のVisual Studioでのビルド確認を推奨します。
