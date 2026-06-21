@@ -9,7 +9,7 @@ Windows DLLライブラリ `ScciFmEngine.dll` を中核に、`scci.dll`(32bit
 (`scci_bridge32.exe`)を提供します。
 
 YMEngine (https://github.com/madscient/YMEngine, commit
-`7b4b2f1cae3426b28cf0e5b3051f4a124eb9794e`) の DLL公開API
+`29cc53785a40496cfb6d599d453bb22ffcc0db95`) の DLL公開API
 `FmEngineApi.h` と**関数シグネチャ互換**のAPI (`ScciFmEngine.h`) を
 提供し、ソフトウェアシンセシス(ymfm)の代わりにSPFM/RE:birth等の
 実機ハードウェアへレジスタを送信して発音させます。
@@ -243,11 +243,51 @@ OPNA/OPNB/OPNBBのみ。OPN/OPN2/OPMは単一ポートのため`port`は無視)�
 | OPL系/OPLL系/OPZ/VRC7/Y8950/OPL4 | — | × | 非対応(`FM_ERR_INVALID_ARG`) |
 | SCC / SAA1099 | — | × | 非対応(`FM_ERR_INVALID_ARG`) |
 
+## sample_app の JSON パッチフォーマット (examples/patches/)
+
+`examples/patches/` 以下のJSONファイルはYMEngine本家のものをそのまま
+使用しており、`examples/main.cpp`(無改造)が読み込みます。
+本家で追加された以下の機能もそのまま動作しますが、SCCI実機経路では
+一部が無効化される点に注意してください。
+
+### 左右個別ゲイン (`gain_l` / `gain_r`)
+
+```json
+"OPNA": {
+  "gain_l": 0.9,
+  "gain_r": 1.0,
+  "init": [...],
+  "channels": [...]
+}
+```
+
+`"gain"`(L/R共通、後方互換)に加え、`"gain_l"` / `"gain_r"` で左右
+個別にゲインを指定できます。`main.cpp`はこれを解釈して
+`FmEngine_SetGain(eng, chip_id, gain_l, gain_r)` を呼び出しますが、
+**本ライブラリでは`FmEngine_SetGain`はno-opです**(下記「機能制約」
+を参照)。実機にソフトウェアゲイン制御の概念が無いため、JSON側で
+`gain_l`/`gain_r`を指定してもSCCI実機の音量・左右バランスには
+反映されません。
+
+### `$ref` によるJSONファイル参照
+
+```json
+"OPM": { "$ref": "opm.json" }
+```
+
+他のJSONファイル内の同名チップ定義を参照する機能です。参照先パスは
+参照元ファイルからの相対パスで解決され、循環参照やネスト深度
+(8段階まで)もチェックされます。これは`main.cpp`側のJSON読み込み処理
+(`resolveChipRefs`)で完結する機能のため、SCCI実機経路でも**そのまま
+有効**です。`examples/patches/all.json`は全チップの定義を直接持たず、
+各チップ専用のJSONファイル(`opna.json`、`opm.json`等)を`$ref`で
+参照する構成に変わっています。
+
 ## 機能制約 (no-op として実装している関数)
 
 | 関数 | 本ライブラリでの扱い |
 |---|---|
-| `FmEngine_SetGain` / `GetGain` | no-op。実機にソフトウェアゲイン制御は無い |
+| `FmEngine_SetGain` / `GetGain` | no-op。実機にソフトウェアゲイン制御は無い(`gain_l`/`gain_r`個別指定時も同様) |
 | `FmEngine_SetMemory` / `GetMemorySize` | no-op。ADPCM/PCM ROMは実機側の構成に依存 |
 | `FmEngine_Generate` | 常に`FM_ERR_INVALID_ARG`。PCM生成という概念が無い |
 | `Wasapi_*` 全関数 | ダミー実装。実機が直接発音するためWASAPI出力は不要 |
