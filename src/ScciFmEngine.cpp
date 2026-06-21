@@ -45,6 +45,51 @@
 #include <map>
 #include <string>
 #include <vector>
+#include <cstdio>
+#include <cstdarg>
+
+//----------------------------------------------------------------------
+// 診断ログ。
+//
+// ScciFmEngine.dll はコンソールを持たないため、原因切り分けのために
+// 以下の2系統へ同時に出力する。
+//   1. OutputDebugStringA: DebugView (Sysinternals) や Visual Studio の
+//      [出力]ウィンドウ(デバッグ実行時)でリアルタイムに確認できる。
+//   2. %TEMP%\ScciFmEngine.log への追記。DebugViewが無い環境でも
+//      メモ帳等で後から確認できる。
+//
+// 本ログはエラー切り分け専用であり、性能上のホットパス
+// (FmEngine_Write等、1音ごとに頻繁に呼ばれる関数)には入れていない。
+//----------------------------------------------------------------------
+static void ScciFmLog(const char* fmt, ...)
+{
+    char buf[1024];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, args);
+    va_end(args);
+
+    char line[1100];
+    snprintf(line, sizeof(line), "[ScciFmEngine] %s\n", buf);
+
+    OutputDebugStringA(line);
+
+    // %TEMP%\ScciFmEngine.log にも追記する(DebugViewが無い環境向け)
+    char tempPath[MAX_PATH] = {};
+    if (GetTempPathA(MAX_PATH, tempPath) > 0)
+    {
+        std::string logPath = std::string(tempPath) + "ScciFmEngine.log";
+        FILE* fp = nullptr;
+        if (fopen_s(&fp, logPath.c_str(), "a") == 0 && fp != nullptr)
+        {
+            SYSTEMTIME st;
+            GetLocalTime(&st);
+            fprintf(fp, "[%02d:%02d:%02d.%03d] %s",
+                st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, line);
+            fclose(fp);
+        }
+    }
+}
 
 //----------------------------------------------------------------------
 // port=1(拡張側ポート)アクセス時にアドレスへ加算するオフセット。
@@ -118,6 +163,8 @@ struct WasapiOpaque {
 //----------------------------------------------------------------------
 static bool LaunchBridgeProcessIfNeeded()
 {
+    ScciFmLog("LaunchBridgeProcessIfNeeded: start (PID=%lu)", GetCurrentProcessId());
+
     // 既にReadyEventが存在し、シグナル済みなら起動不要
     HANDLE hReady = OpenEventW(SYNCHRONIZE, FALSE, kScciBridgeReadyEventName);
     if (hReady != nullptr)
@@ -126,10 +173,17 @@ static bool LaunchBridgeProcessIfNeeded()
         CloseHandle(hReady);
         if (waitResult == WAIT_OBJECT_0)
         {
+            ScciFmLog("LaunchBridgeProcessIfNeeded: existing ReadyEvent found and signaled -> reuse");
             return true; // 既に起動済み・準備完了
         }
+        ScciFmLog("LaunchBridgeProcessIfNeeded: ReadyEvent exists but NOT signaled (waitResult=%lu)", waitResult);
         // イベントは存在するが未シグナル = 他プロセスが起動処理中の可能性。
         // 少し待ってから呼び出し元のOpenAsClientに委ねる。
+    }
+    else
+    {
+        ScciFmLog("LaunchBridgeProcessIfNeeded: ReadyEvent not found (GetLastError=%lu) -> will launch bridge",
+            GetLastError());
     }
 
     // 自プロセスの実行ファイルと同じフォルダのパスを取得
@@ -146,11 +200,23 @@ static bool LaunchBridgeProcessIfNeeded()
         dir.clear();
     }
     std::wstring bridgePath = dir + kBridgeExeName;
+    ScciFmLog("LaunchBridgeProcessIfNeeded: bridgePath=%ls", bridgePath.c_str());
+
+    // 起動前に、ブリッジの実行ファイルが本当にそこに存在するか確認しておく
+    // (CreateProcessWは存在しないパスでも特定条件下で別の解釈をすることがあるため、
+    //  事前にGetFileAttributesWで明示的にチェックする)
+    DWORD attrs = GetFileAttributesW(bridgePath.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES)
+    {
+        ScciFmLog("LaunchBridgeProcessIfNeeded: [ERROR] scci_bridge32.exe not found at %ls (GetLastError=%lu)",
+            bridgePath.c_str(), GetLastError());
+    }
 
     // 多重起動防止: 名前付きミューテックスで「起動試行中」を排他制御
     HANDLE hLaunchMutex = CreateMutexW(nullptr, FALSE, L"Local\\ScciBridge_LaunchMutex_v1");
     if (hLaunchMutex == nullptr)
     {
+        ScciFmLog("LaunchBridgeProcessIfNeeded: [ERROR] CreateMutexW failed (GetLastError=%lu)", GetLastError());
         return false;
     }
     WaitForSingleObject(hLaunchMutex, INFINITE);
@@ -168,6 +234,7 @@ static bool LaunchBridgeProcessIfNeeded()
             CloseHandle(hReady2);
         }
     }
+    ScciFmLog("LaunchBridgeProcessIfNeeded: after mutex, alreadyReady=%d", alreadyReady ? 1 : 0);
 
     bool launchOk = alreadyReady;
     if (!alreadyReady)
@@ -189,6 +256,7 @@ static bool LaunchBridgeProcessIfNeeded()
 
         if (created)
         {
+            ScciFmLog("LaunchBridgeProcessIfNeeded: CreateProcessW succeeded (bridge PID=%lu)", pi.dwProcessId);
             CloseHandle(pi.hThread);
             CloseHandle(pi.hProcess);
 
@@ -205,6 +273,7 @@ static bool LaunchBridgeProcessIfNeeded()
                     CloseHandle(hReadyWait);
                     if (wr == WAIT_OBJECT_0)
                     {
+                        ScciFmLog("LaunchBridgeProcessIfNeeded: ReadyEvent signaled after %lu ms", waited);
                         launchOk = true;
                         break;
                     }
@@ -212,15 +281,25 @@ static bool LaunchBridgeProcessIfNeeded()
                 Sleep(pollIntervalMs);
                 waited += pollIntervalMs;
             }
+
+            if (!launchOk)
+            {
+                ScciFmLog("LaunchBridgeProcessIfNeeded: [ERROR] timed out waiting for ReadyEvent "
+                          "after %lu ms (hReadyWait was %s found)",
+                          kBridgeStartupTimeoutMs, (hReadyWait != nullptr) ? "" : "NOT");
+            }
         }
         else
         {
+            ScciFmLog("LaunchBridgeProcessIfNeeded: [ERROR] CreateProcessW failed (GetLastError=%lu, path=%ls)",
+                GetLastError(), bridgePath.c_str());
             launchOk = false;
         }
     }
 
     ReleaseMutex(hLaunchMutex);
     CloseHandle(hLaunchMutex);
+    ScciFmLog("LaunchBridgeProcessIfNeeded: return %d", launchOk ? 1 : 0);
     return launchOk;
 }
 
@@ -229,8 +308,11 @@ static bool LaunchBridgeProcessIfNeeded()
 //----------------------------------------------------------------------
 SCCIFM_API FmEngineHandle SCCIFM_CALL FmEngine_Create(uint32_t sample_rate)
 {
+    ScciFmLog("FmEngine_Create: start (PID=%lu, sample_rate=%u)", GetCurrentProcessId(), sample_rate);
+
     if (!LaunchBridgeProcessIfNeeded())
     {
+        ScciFmLog("FmEngine_Create: [FAIL] LaunchBridgeProcessIfNeeded returned false");
         return nullptr;
     }
 
@@ -239,23 +321,28 @@ SCCIFM_API FmEngineHandle SCCIFM_CALL FmEngine_Create(uint32_t sample_rate)
 
     if (!eng->transport.OpenAsClient(kBridgeStartupTimeoutMs))
     {
+        ScciFmLog("FmEngine_Create: [FAIL] OpenAsClient returned false");
         delete eng;
         return nullptr;
     }
+    ScciFmLog("FmEngine_Create: OpenAsClient succeeded");
 
     uint32_t slot = eng->transport.AcquireSlot();
     if (slot == UINT32_MAX)
     {
         // 全スロット使用中(同時接続上限に到達)
+        ScciFmLog("FmEngine_Create: [FAIL] AcquireSlot returned UINT32_MAX (no free slot)");
         delete eng;
         return nullptr;
     }
+    ScciFmLog("FmEngine_Create: AcquireSlot succeeded (slot=%u)", slot);
 
     // ManagerEnsureInit はブリッジ側で起動時に既に実行済みだが、
     // 念のため明示的に1回送っておく(冪等)。
     ScciCmdPayload req = {};
     ScciResultPayload res = {};
-    eng->transport.SendCommand(ScciCmd::ManagerEnsureInit, req, &res);
+    ScciIpcStatus initStatus = eng->transport.SendCommand(ScciCmd::ManagerEnsureInit, req, &res);
+    ScciFmLog("FmEngine_Create: ManagerEnsureInit status=%d", static_cast<int>(initStatus));
 
     eng->connected = true;
     return reinterpret_cast<FmEngineHandle>(eng);

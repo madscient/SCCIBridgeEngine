@@ -45,7 +45,13 @@ struct BridgeChipEntry {
 };
 
 //----------------------------------------------------------------------
-// ログ出力(デバッグ用。コンソールに出すのみ)
+// ログ出力。
+//
+// コンソールへの出力(printf)に加えて、%TEMP%\ScciBridge32.log にも
+// 追記する。本ブリッジは sample_app 等から CREATE_NO_WINDOW で自動
+// 起動されることが多く、その場合はコンソールが存在しないため printf
+// の出力はどこにも残らない。ファイルログを併用することで、自動起動
+// 時に何が起きているか(scci.dllのロード失敗等)を後から確認できる。
 //----------------------------------------------------------------------
 static void Log(const char* fmt, ...)
 {
@@ -57,8 +63,22 @@ static void Log(const char* fmt, ...)
 
     SYSTEMTIME st;
     GetLocalTime(&st);
+
     printf("[%02d:%02d:%02d] %s\n", st.wHour, st.wMinute, st.wSecond, buf);
     fflush(stdout);
+
+    char tempPath[MAX_PATH] = {};
+    if (GetTempPathA(MAX_PATH, tempPath) > 0)
+    {
+        char logPath[MAX_PATH + 32];
+        snprintf(logPath, sizeof(logPath), "%sScciBridge32.log", tempPath);
+        FILE* fp = nullptr;
+        if (fopen_s(&fp, logPath, "a") == 0 && fp != nullptr)
+        {
+            fprintf(fp, "[%02d:%02d:%02d] %s\n", st.wHour, st.wMinute, st.wSecond, buf);
+            fclose(fp);
+        }
+    }
 }
 
 //----------------------------------------------------------------------
@@ -69,6 +89,15 @@ class ScciBridgeServer
 public:
     bool Initialize()
     {
+        // 環境情報を記録しておく(手動起動と自動起動で差異がないか確認するため)
+        char exePathA[MAX_PATH] = {};
+        GetModuleFileNameA(nullptr, exePathA, MAX_PATH);
+        char cwdA[MAX_PATH] = {};
+        GetCurrentDirectoryA(MAX_PATH, cwdA);
+        Log("Bridge process started. PID=%lu", GetCurrentProcessId());
+        Log("  exe path        : %s", exePathA);
+        Log("  current dir     : %s", cwdA);
+
         Log("scci.dll をロードしています...");
         m_hDll = LoadLibrary((LPCSTR)"scci");
         if (m_hDll == nullptr)
